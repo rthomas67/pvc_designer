@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>3D PVC Builder - Visibility Fix</title>
+    <title>3D PVC Builder - Realistic Fittings</title>
     <style>
         body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #e0e5ec; }
         #canvas-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }
@@ -167,11 +167,12 @@
         // --- Config ---
         const CONFIG = {
             snapDist: 2.0, 
-            socketDepth: 1.2,
-            ridgeThickness: 0.1,
+            socketDepth: 1.5,     // Depth from opening to ridge
+            hubThickness: 0.4,    // Thickness of the ring at the end
+            hubLength: 0.8,       // Length of the thick ring
             colors: {
                 pipe: 0xffffff,
-                pipeInner: 0x333333,
+                pipeInner: 0x222222, // Darker for more contrast
                 port: 0x00aaff,
                 portHover: 0xff4444
             }
@@ -234,13 +235,13 @@
         // --- Materials ---
         const matPipe = new THREE.MeshStandardMaterial({ 
             color: CONFIG.colors.pipe, 
-            roughness: 0.4, 
-            metalness: 0.1,
+            roughness: 0.3, // Slightly shinier plastic
+            metalness: 0.05,
             side: THREE.DoubleSide 
         });
         const matInner = new THREE.MeshStandardMaterial({
             color: CONFIG.colors.pipeInner,
-            roughness: 0.8,
+            roughness: 0.9,
             side: THREE.DoubleSide
         });
         const matRidge = new THREE.MeshStandardMaterial({
@@ -252,8 +253,8 @@
         const matSelected = new THREE.MeshStandardMaterial({
             color: 0xffcc00,
             emissive: 0x332200,
-            roughness: 0.4,
-            metalness: 0.1,
+            roughness: 0.3,
+            metalness: 0.05,
             side: THREE.DoubleSide
         });
 
@@ -281,10 +282,7 @@
 
                 this.buildMesh(type, sizes, length);
                 
-                // FIX: Force update matrix to ensure bounds are calculated correctly
                 this.updateMatrixWorld();
-
-                // FIX: Disable frustum culling for all children to prevent invisibility
                 this.traverse(child => {
                     if (child.isMesh) {
                         child.frustumCulled = false;
@@ -302,17 +300,14 @@
             buildMesh(type, sizes, length) {
                 let mesh;
                 const radius = (s) => s / 2;
-                const wall = (s) => s * 0.15;
+                const wall = (s) => s * 0.15; // Standard wall thickness
                 
                 // --- PIPE ---
                 if (type === 'pipe') {
                     const r = radius(sizes[0]);
-                    
                     const geo = new THREE.CylinderGeometry(r, r, length, 32);
                     mesh = new THREE.Mesh(geo, matPipe);
                     mesh.rotation.x = Math.PI / 2;
-                    mesh.castShadow = true;
-                    mesh.receiveShadow = true;
                     this.add(mesh);
 
                     const innerGeo = new THREE.CylinderGeometry(r * 0.85, r * 0.85, length, 32);
@@ -326,54 +321,63 @@
                 // --- ELBOW 90 ---
                 else if (type === 'elbow90') {
                     const r = radius(sizes[0]);
-                    const bendR = r * 1.5;
+                    const bendR = r * 1.5; // Standard 1.5xD bend
                     
-                    // Outer
-                    const geo = new THREE.TorusGeometry(bendR, r, 16, 32, Math.PI/2);
+                    // 1. The Torus (The Bend)
+                    const geo = new THREE.TorusGeometry(bendR, r, 24, 32, Math.PI/2);
                     mesh = new THREE.Mesh(geo, matPipe);
                     mesh.rotation.x = Math.PI / 2;
                     mesh.position.z = bendR;
-                    mesh.castShadow = true;
-                    mesh.receiveShadow = true;
                     this.add(mesh);
 
-                    // Inner
-                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 16, 32, Math.PI/2);
+                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 24, 32, Math.PI/2);
                     const innerMesh = new THREE.Mesh(innerGeo, matInner);
                     innerMesh.rotation.x = Math.PI / 2;
                     innerMesh.position.z = bendR;
                     this.add(innerMesh);
 
-                    // Sockets
-                    this.addSocket(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0]);
-                    this.addSocket(new THREE.Vector3(bendR*2, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
+                    // 2. The Straight Arms (to attach hubs)
+                    // Arm 1 (Bottom)
+                    this.addFittingArm(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0], 2);
+                    // Arm 2 (Right)
+                    this.addFittingArm(new THREE.Vector3(bendR*2, 0, 0), new THREE.Vector3(1,0,0), sizes[0], 2);
+
+                    // 3. The Socket Hubs
+                    // Position is (0,0,0) facing -Z. We need to account for the arm length (2)
+                    this.addSocket(new THREE.Vector3(0,0,-2), new THREE.Vector3(0,0,-1), sizes[0]);
+                    this.addSocket(new THREE.Vector3(bendR*2 + 2, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
                 }
                 // --- ELBOW 45 ---
                 else if (type === 'elbow45') {
                     const r = radius(sizes[0]);
                     const bendR = r * 1.5;
                     
-                    const geo = new THREE.TorusGeometry(bendR, r, 16, 32, Math.PI/4);
+                    // Torus
+                    const geo = new THREE.TorusGeometry(bendR, r, 24, 32, Math.PI/4);
                     mesh = new THREE.Mesh(geo, matPipe);
                     mesh.rotation.x = Math.PI / 2;
                     mesh.position.z = bendR;
-                    mesh.castShadow = true;
-                    mesh.receiveShadow = true;
                     this.add(mesh);
 
-                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 16, 32, Math.PI/4);
+                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 24, 32, Math.PI/4);
                     const innerMesh = new THREE.Mesh(innerGeo, matInner);
                     innerMesh.rotation.x = Math.PI / 2;
                     innerMesh.position.z = bendR;
                     this.add(innerMesh);
 
-                    this.addSocket(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0]);
+                    // Arms
+                    this.addFittingArm(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0], 2);
                     
+                    // Calculate end pos
                     const x = bendR * Math.sin(Math.PI/4);
                     const z = bendR * (1 - Math.cos(Math.PI/4));
                     const endPos = new THREE.Vector3(x, 0, -z);
                     const endDir = new THREE.Vector3(Math.sin(Math.PI/4), 0, -Math.cos(Math.PI/4)).normalize();
-                    this.addSocket(endPos, endDir, sizes[0]);
+                    this.addFittingArm(endPos, endDir, sizes[0], 2);
+
+                    // Sockets
+                    this.addSocket(new THREE.Vector3(0,0,-2), new THREE.Vector3(0,0,-1), sizes[0]);
+                    this.addSocket(endPos.clone().add(endDir.clone().multiplyScalar(2)), endDir, sizes[0]);
                 }
                 // --- TEE ---
                 else if (type === 'tee') {
@@ -381,22 +385,24 @@
                     const mainLen = 4;
                     const branchLen = 4;
                     
-                    // Main Body
-                    const mGeo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), mainLen, 32);
+                    // 1. Central Bulk (Sphere) to mask intersection
+                    const bulkR = r + wall(sizes[0]) * 1.2;
+                    const bulkGeo = new THREE.SphereGeometry(bulkR, 32, 16);
+                    const bulkMesh = new THREE.Mesh(bulkGeo, matPipe);
+                    this.add(bulkMesh);
+
+                    // 2. Main Pipe (Horizontal)
+                    const mGeo = new THREE.CylinderGeometry(r + wall(sizes[0]), r + wall(sizes[0]), mainLen, 32);
                     const mMesh = new THREE.Mesh(mGeo, matPipe);
                     mMesh.rotation.x = Math.PI/2;
-                    mMesh.castShadow = true;
-                    mMesh.receiveShadow = true;
                     this.add(mMesh);
 
-                    // Branch Body
-                    const bGeo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), branchLen, 32);
+                    // 3. Branch Pipe (Vertical)
+                    const bGeo = new THREE.CylinderGeometry(r + wall(sizes[0]), r + wall(sizes[0]), branchLen, 32);
                     const bMesh = new THREE.Mesh(bGeo, matPipe);
-                    bMesh.castShadow = true;
-                    bMesh.receiveShadow = true;
                     this.add(bMesh);
 
-                    // Inner Holes
+                    // 4. Inner Holes
                     const mInnerGeo = new THREE.CylinderGeometry(r, r, mainLen, 32);
                     const mInner = new THREE.Mesh(mInnerGeo, matInner);
                     mInner.rotation.x = Math.PI/2;
@@ -406,6 +412,7 @@
                     const bInner = new THREE.Mesh(bInnerGeo, matInner);
                     this.add(bInner);
 
+                    // 5. Sockets
                     this.addSocket(new THREE.Vector3(-mainLen/2, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
                     this.addSocket(new THREE.Vector3(mainLen/2, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
                     this.addSocket(new THREE.Vector3(0, branchLen/2, 0), new THREE.Vector3(0,1,0), sizes[0]);
@@ -413,18 +420,17 @@
                 // --- COUPLER ---
                 else if (type === 'coupler') {
                     const r = radius(sizes[0]);
+                    // Body
                     const geo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), 2, 32);
                     mesh = new THREE.Mesh(geo, matPipe);
                     mesh.rotation.x = Math.PI/2;
-                    mesh.castShadow = true;
-                    mesh.receiveShadow = true;
                     this.add(mesh);
-
+                    // Inner
                     const innerGeo = new THREE.CylinderGeometry(r, r, 2, 32);
                     const inner = new THREE.Mesh(innerGeo, matInner);
                     inner.rotation.x = Math.PI/2;
                     this.add(inner);
-
+                    // Sockets
                     this.addSocket(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
                     this.addSocket(new THREE.Vector3(1, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
                 }
@@ -432,53 +438,99 @@
                 else if (type === 'reducer') {
                     const r1 = radius(sizes[0]);
                     const r2 = radius(sizes[1]);
+                    // Body
                     const geo = new THREE.CylinderGeometry(r1, r2, 2, 32);
                     mesh = new THREE.Mesh(geo, matPipe);
                     mesh.rotation.x = Math.PI/2;
-                    mesh.castShadow = true;
-                    mesh.receiveShadow = true;
                     this.add(mesh);
-
+                    // Inner
                     const innerGeo = new THREE.CylinderGeometry(r1*0.85, r2*0.85, 2, 32);
                     const inner = new THREE.Mesh(innerGeo, matInner);
                     inner.rotation.x = Math.PI/2;
                     this.add(inner);
-
+                    // Sockets
                     this.addSocket(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
                     this.addSocket(new THREE.Vector3(1, 0, 0), new THREE.Vector3(1,0,0), sizes[1]);
                 }
             }
 
+            // Helper to add the straight arm part of a fitting
+            addFittingArm(pos, dir, size, len) {
+                const r = size / 2;
+                const w = size * 0.15;
+                const geo = new THREE.CylinderGeometry(r + w, r + w, len, 32);
+                const mesh = new THREE.Mesh(geo, matPipe);
+                const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+                mesh.setRotationFromQuaternion(q);
+                // Position is at the start of the arm, extending along dir
+                const offset = dir.clone().multiplyScalar(len / 2);
+                mesh.position.copy(pos).add(offset);
+                this.add(mesh);
+
+                // Inner hole
+                const innerGeo = new THREE.CylinderGeometry(r, r, len, 32);
+                const inner = new THREE.Mesh(innerGeo, matInner);
+                inner.setRotationFromQuaternion(q);
+                inner.position.copy(mesh.position);
+                this.add(inner);
+            }
+
             addSocket(pos, dir, size) {
                 const r = size / 2;
-                const socketLen = 1.5; 
+                const wall = size * 0.15;
                 
-                // Visual Ridge (The stop)
+                // --- 1. Outer Hub (The thick ring at the end) ---
+                const hubLen = CONFIG.hubLength;
+                const hubR = r + wall + CONFIG.hubThickness;
+
+                const hubGeo = new THREE.CylinderGeometry(hubR, hubR, hubLen, 32);
+                const hubMesh = new THREE.Mesh(hubGeo, matPipe);
+                const qHub = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+                hubMesh.setRotationFromQuaternion(qHub);
+                
+                // Position the hub so its center is at 'pos'
+                // Actually, for visuals, we want the start of the hub to connect to the pipe.
+                // But 'pos' passed in is the tip of the arm. 
+                // So the Hub starts at 'pos' and extends further 'dir'.
+                // Wait, typically the socket is the LAST thing.
+                // So 'pos' is the connection point to the arm. The hub extends from there.
+                
+                const hubOffset = dir.clone().multiplyScalar(hubLen / 2);
+                hubMesh.position.copy(pos).add(hubOffset);
+                this.add(hubMesh);
+
+                // --- 2. Inner Black (The hole) ---
+                // Needs to go through the Hub and into the arm
+                const innerLen = hubLen + 0.1; // Slight overlap
+                const innerGeo = new THREE.CylinderGeometry(r, r, innerLen, 32);
+                const innerMesh = new THREE.Mesh(innerGeo, matInner);
+                innerMesh.setRotationFromQuaternion(qHub);
+                innerMesh.position.copy(hubMesh.position);
+                this.add(innerMesh);
+
+                // --- 3. Internal Ridge (The Stop) ---
+                // Placed inside the hub, at the far end or middle?
+                // Real fitting: Ridge is where the socket meets the main body.
+                // Since 'pos' is the body end, the ridge should be near 'pos' but inside.
+                // Let's put it slightly INSIDE the hub, closer to the body.
+                
+                const ridgePos = pos.clone().add(dir.clone().multiplyScalar(0.2)); // 0.2 units into the hub
+                
                 const ridgeGeo = new THREE.TorusGeometry(r * 0.9, 0.05, 8, 32);
                 const ridgeMesh = new THREE.Mesh(ridgeGeo, matRidge);
                 
                 const targetNormal = dir.clone().negate();
-                const qRidge = new THREE.Quaternion().setUnitVectors(new THREE.Vector3(0,0,1), targetNormal);
+                const qRidge = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,0,1), targetNormal);
                 ridgeMesh.setRotationFromQuaternion(qRidge);
-
-                const snapPointLocal = pos.clone().sub(dir.clone().multiplyScalar(CONFIG.socketDepth));
-                ridgeMesh.position.copy(snapPointLocal);
-
+                ridgeMesh.position.copy(ridgePos);
                 this.add(ridgeMesh);
 
-                // Inner extension
-                const innerSocketGeo = new THREE.CylinderGeometry(r, r, socketLen, 32);
-                const innerSocketMesh = new THREE.Mesh(innerSocketGeo, matInner);
-                const axis = new THREE.Vector3(0,1,0);
-                const quaternion = new THREE.Quaternion().setUnitVectors(axis, dir);
-                innerSocketMesh.setRotationFromQuaternion(quaternion);
-                const offset = dir.clone().multiplyScalar(socketLen / 2);
-                innerSocketMesh.position.copy(pos).add(offset);
-
-                this.add(innerSocketMesh);
-
-                // Add Port
-                this.addPort(pos.x, pos.y, pos.z, dir, size, true, snapPointLocal);
+                // --- Add Port Logic ---
+                // The "Port" visually is at the very end of the hub (where you connect other pipes).
+                // The "Snap Point" is at the ridge.
+                const portVisualPos = pos.clone().add(dir.clone().multiplyScalar(hubLen));
+                
+                this.addPort(portVisualPos.x, portVisualPos.y, portVisualPos.z, dir, size, true, ridgePos);
             }
 
             addPort(x, y, z, dir, size, hasRidge, snapPosOverride = null) {
@@ -636,7 +688,6 @@
         window.addEventListener('drop', (e) => {
             e.preventDefault();
             
-            // Safety check for data
             const type = e.dataTransfer.getData('type');
             const configStr = e.dataTransfer.getData('config');
             
@@ -670,7 +721,6 @@
             part.position.copy(position);
             part.position.y = Math.max(1, part.position.y);
             
-            // Force matrix update before adding to scene to ensure initial render is correct
             part.updateMatrix(); 
             part.updateMatrixWorld();
             
@@ -854,12 +904,12 @@
                 part.position.add(delta);
                 const currentDir = myPort.dir.clone().transformDirection(part.matrixWorld).normalize();
                 const desiredDir = bestMatch.targetDir.clone().negate();
-                const quat = new THREE.Quaternion().setUnitVectors(currentDir, desiredDir);
+                const quat = new THREE.Quaternion().setFromUnitVectors(currentDir, desiredDir);
                 part.quaternion.premultiply(quat);
                 const newSnapPos = myPort.snapPoint.clone().applyMatrix4(part.matrixWorld);
                 const refineDelta = new THREE.Vector3().subVectors(bestMatch.targetPos, newSnapPos);
                 part.position.add(refineDelta);
-                addConnection(part, part.userData.ports.indexOf(myPort), bestMatch.otherPart, bestMatch.otherPart.userData.ports.indexOf(bestMatch.otherPort));
+                addConnection(part, part.userData.ports.indexOf(myPort), bestMatch.otherPart, bestMatch.otherPort.userData.ports.indexOf(bestMatch.otherPort));
                 showToast("Snapped!");
             }
         }
