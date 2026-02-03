@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D PVC Builder - Visibility Fix</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #e0e5ec; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; }
+        
+        /* Pallet UI */
+        #pallet {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 10px 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            z-index: 100;
+            user-select: none;
+            flex-wrap: wrap;
+            justify-content: center;
+            max-width: 90%;
+        }
+
+        .pallet-item {
+            width: 70px;
+            height: 70px;
+            background: white;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            cursor: grab;
+            font-size: 11px;
+            text-align: center;
+            transition: all 0.2s;
+            color: #444;
+        }
+
+        .pallet-item:hover { 
+            background: #eef4ff; 
+            border-color: #007bff; 
+            transform: translateY(-2px);
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        .pallet-item:active { cursor: grabbing; }
+        .pallet-icon { 
+            width: 32px; height: 32px; 
+            background: #ddd; 
+            margin-bottom: 6px; 
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            color: #666;
+            pointer-events: none;
+        }
+        
+        /* Mode Switcher UI */
+        #mode-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            display: flex;
+            gap: 5px;
+        }
+
+        .mode-btn {
+            background: white;
+            border: 1px solid #ccc;
+            padding: 8px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            color: #555;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+        .mode-btn.active {
+            background: #007bff;
+            color: white;
+            border-color: #0056b3;
+        }
+
+        /* Instructions */
+        #instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.75);
+            color: white;
+            padding: 15px 20px;
+            border-radius: 8px;
+            z-index: 10;
+            font-size: 0.85rem;
+            pointer-events: none;
+            line-height: 1.5;
+            backdrop-filter: blur(4px);
+            max-width: 300px;
+        }
+
+        /* Toast */
+        #toast {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #333;
+            color: white;
+            padding: 10px 24px;
+            border-radius: 30px;
+            opacity: 0;
+            transition: opacity 0.3s;
+            z-index: 20;
+            pointer-events: none;
+            font-weight: 500;
+        }
+    </style>
+    
+    <!-- Three.js Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <!-- Mode Controls -->
+    <div id="mode-panel">
+        <div id="btn-move" class="mode-btn active">Move (G)</div>
+        <div id="btn-rotate" class="mode-btn">Rotate (R)</div>
+    </div>
+
+    <!-- Pallet -->
+    <div id="pallet">Loading...</div>
+    <div id="canvas-container"></div>
+
+    <div id="instructions">
+        <strong>Controls:</strong><br>
+        • <strong>Drag</strong> parts from top bar to add.<br>
+        • <strong>Click</strong> part to select.<br>
+        • Use <strong>Handles</strong> to Move/Rotate.<br>
+        • Press <strong>'G'</strong> for Move, <strong>'R'</strong> for Rotate.<br>
+        • <strong>Ctrl</strong> + Rotate to snap to 45°.<br>
+        • <strong>Delete</strong> to remove selected.
+    </div>
+
+    <div id="toast"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { TransformControls } from 'three/addons/controls/TransformControls.js';
+
+        // --- Config ---
+        const CONFIG = {
+            snapDist: 2.0, 
+            socketDepth: 1.2,
+            ridgeThickness: 0.1,
+            colors: {
+                pipe: 0xffffff,
+                pipeInner: 0x333333,
+                port: 0x00aaff,
+                portHover: 0xff4444
+            }
+        };
+
+        // --- Scene Setup ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xe0e5ec); 
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(20, 20, 30);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // Lights
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7); 
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 30, 10);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        scene.add(dirLight);
+
+        // Grid & Ground
+        const grid = new THREE.GridHelper(100, 100, 0x888888, 0xcccccc);
+        scene.add(grid);
+        const plane = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000), new THREE.MeshBasicMaterial({ visible: false }));
+        plane.rotation.x = -Math.PI / 2;
+        plane.name = "groundPlane";
+        scene.add(plane);
+
+        // Controls
+        const orbit = new OrbitControls(camera, renderer.domElement);
+        orbit.enableDamping = true;
+        orbit.dampingFactor = 0.05;
+
+        const transformControl = new TransformControls(camera, renderer.domElement);
+        scene.add(transformControl);
+
+        transformControl.addEventListener('dragging-changed', (event) => {
+            orbit.enabled = !event.value;
+            if (event.value) beginTransform();
+            else endTransform();
+        });
+
+        // --- State ---
+        const parts = []; 
+        const connections = new Map(); 
+        let tempClusterGroup = null;
+        
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        let isDragging = false;
+
+        // --- Materials ---
+        const matPipe = new THREE.MeshStandardMaterial({ 
+            color: CONFIG.colors.pipe, 
+            roughness: 0.4, 
+            metalness: 0.1,
+            side: THREE.DoubleSide 
+        });
+        const matInner = new THREE.MeshStandardMaterial({
+            color: CONFIG.colors.pipeInner,
+            roughness: 0.8,
+            side: THREE.DoubleSide
+        });
+        const matRidge = new THREE.MeshStandardMaterial({
+            color: 0x555555,
+            roughness: 0.8,
+            side: THREE.DoubleSide
+        });
+
+        const matSelected = new THREE.MeshStandardMaterial({
+            color: 0xffcc00,
+            emissive: 0x332200,
+            roughness: 0.4,
+            metalness: 0.1,
+            side: THREE.DoubleSide
+        });
+
+        const matPort = new THREE.MeshBasicMaterial({ 
+            color: CONFIG.colors.port, 
+            transparent: true, 
+            opacity: 0.6,
+            depthTest: true
+        });
+        const matPortHover = new THREE.MeshBasicMaterial({ 
+            color: CONFIG.colors.portHover, 
+            transparent: true, 
+            opacity: 0.9,
+            depthTest: true
+        });
+
+        // --- Part Class ---
+        class Part extends THREE.Group {
+            constructor(type, sizes, length = null) {
+                super();
+                this.userData.type = type;
+                this.userData.sizes = sizes;
+                this.userData.ports = []; 
+                this.userData.originalMaterial = matPipe;
+
+                this.buildMesh(type, sizes, length);
+                
+                // FIX: Force update matrix to ensure bounds are calculated correctly
+                this.updateMatrixWorld();
+
+                // FIX: Disable frustum culling for all children to prevent invisibility
+                this.traverse(child => {
+                    if (child.isMesh) {
+                        child.frustumCulled = false;
+                        child.castShadow = true;
+                        child.receiveShadow = true;
+                    }
+                });
+                
+                this.userData.ports.forEach(p => {
+                    p.mesh.userData = { isPort: true, parentPart: this, portIndex: this.userData.ports.indexOf(p) };
+                    this.add(p.mesh);
+                });
+            }
+
+            buildMesh(type, sizes, length) {
+                let mesh;
+                const radius = (s) => s / 2;
+                const wall = (s) => s * 0.15;
+                
+                // --- PIPE ---
+                if (type === 'pipe') {
+                    const r = radius(sizes[0]);
+                    
+                    const geo = new THREE.CylinderGeometry(r, r, length, 32);
+                    mesh = new THREE.Mesh(geo, matPipe);
+                    mesh.rotation.x = Math.PI / 2;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    this.add(mesh);
+
+                    const innerGeo = new THREE.CylinderGeometry(r * 0.85, r * 0.85, length, 32);
+                    const innerMesh = new THREE.Mesh(innerGeo, matInner);
+                    innerMesh.rotation.x = Math.PI / 2;
+                    this.add(innerMesh);
+
+                    this.addPort(0, 0, length/2, new THREE.Vector3(0,0,1), sizes[0], false);
+                    this.addPort(0, 0, -length/2, new THREE.Vector3(0,0,-1), sizes[0], false);
+                } 
+                // --- ELBOW 90 ---
+                else if (type === 'elbow90') {
+                    const r = radius(sizes[0]);
+                    const bendR = r * 1.5;
+                    
+                    // Outer
+                    const geo = new THREE.TorusGeometry(bendR, r, 16, 32, Math.PI/2);
+                    mesh = new THREE.Mesh(geo, matPipe);
+                    mesh.rotation.x = Math.PI / 2;
+                    mesh.position.z = bendR;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    this.add(mesh);
+
+                    // Inner
+                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 16, 32, Math.PI/2);
+                    const innerMesh = new THREE.Mesh(innerGeo, matInner);
+                    innerMesh.rotation.x = Math.PI / 2;
+                    innerMesh.position.z = bendR;
+                    this.add(innerMesh);
+
+                    // Sockets
+                    this.addSocket(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0]);
+                    this.addSocket(new THREE.Vector3(bendR*2, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
+                }
+                // --- ELBOW 45 ---
+                else if (type === 'elbow45') {
+                    const r = radius(sizes[0]);
+                    const bendR = r * 1.5;
+                    
+                    const geo = new THREE.TorusGeometry(bendR, r, 16, 32, Math.PI/4);
+                    mesh = new THREE.Mesh(geo, matPipe);
+                    mesh.rotation.x = Math.PI / 2;
+                    mesh.position.z = bendR;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    this.add(mesh);
+
+                    const innerGeo = new THREE.TorusGeometry(bendR, r * 0.85, 16, 32, Math.PI/4);
+                    const innerMesh = new THREE.Mesh(innerGeo, matInner);
+                    innerMesh.rotation.x = Math.PI / 2;
+                    innerMesh.position.z = bendR;
+                    this.add(innerMesh);
+
+                    this.addSocket(new THREE.Vector3(0,0,0), new THREE.Vector3(0,0,-1), sizes[0]);
+                    
+                    const x = bendR * Math.sin(Math.PI/4);
+                    const z = bendR * (1 - Math.cos(Math.PI/4));
+                    const endPos = new THREE.Vector3(x, 0, -z);
+                    const endDir = new THREE.Vector3(Math.sin(Math.PI/4), 0, -Math.cos(Math.PI/4)).normalize();
+                    this.addSocket(endPos, endDir, sizes[0]);
+                }
+                // --- TEE ---
+                else if (type === 'tee') {
+                    const r = radius(sizes[0]);
+                    const mainLen = 4;
+                    const branchLen = 4;
+                    
+                    // Main Body
+                    const mGeo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), mainLen, 32);
+                    const mMesh = new THREE.Mesh(mGeo, matPipe);
+                    mMesh.rotation.x = Math.PI/2;
+                    mMesh.castShadow = true;
+                    mMesh.receiveShadow = true;
+                    this.add(mMesh);
+
+                    // Branch Body
+                    const bGeo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), branchLen, 32);
+                    const bMesh = new THREE.Mesh(bGeo, matPipe);
+                    bMesh.castShadow = true;
+                    bMesh.receiveShadow = true;
+                    this.add(bMesh);
+
+                    // Inner Holes
+                    const mInnerGeo = new THREE.CylinderGeometry(r, r, mainLen, 32);
+                    const mInner = new THREE.Mesh(mInnerGeo, matInner);
+                    mInner.rotation.x = Math.PI/2;
+                    this.add(mInner);
+                    
+                    const bInnerGeo = new THREE.CylinderGeometry(r, r, branchLen, 32);
+                    const bInner = new THREE.Mesh(bInnerGeo, matInner);
+                    this.add(bInner);
+
+                    this.addSocket(new THREE.Vector3(-mainLen/2, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
+                    this.addSocket(new THREE.Vector3(mainLen/2, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
+                    this.addSocket(new THREE.Vector3(0, branchLen/2, 0), new THREE.Vector3(0,1,0), sizes[0]);
+                }
+                // --- COUPLER ---
+                else if (type === 'coupler') {
+                    const r = radius(sizes[0]);
+                    const geo = new THREE.CylinderGeometry(r+wall(sizes[0]), r+wall(sizes[0]), 2, 32);
+                    mesh = new THREE.Mesh(geo, matPipe);
+                    mesh.rotation.x = Math.PI/2;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    this.add(mesh);
+
+                    const innerGeo = new THREE.CylinderGeometry(r, r, 2, 32);
+                    const inner = new THREE.Mesh(innerGeo, matInner);
+                    inner.rotation.x = Math.PI/2;
+                    this.add(inner);
+
+                    this.addSocket(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
+                    this.addSocket(new THREE.Vector3(1, 0, 0), new THREE.Vector3(1,0,0), sizes[0]);
+                }
+                // --- REDUCER ---
+                else if (type === 'reducer') {
+                    const r1 = radius(sizes[0]);
+                    const r2 = radius(sizes[1]);
+                    const geo = new THREE.CylinderGeometry(r1, r2, 2, 32);
+                    mesh = new THREE.Mesh(geo, matPipe);
+                    mesh.rotation.x = Math.PI/2;
+                    mesh.castShadow = true;
+                    mesh.receiveShadow = true;
+                    this.add(mesh);
+
+                    const innerGeo = new THREE.CylinderGeometry(r1*0.85, r2*0.85, 2, 32);
+                    const inner = new THREE.Mesh(innerGeo, matInner);
+                    inner.rotation.x = Math.PI/2;
+                    this.add(inner);
+
+                    this.addSocket(new THREE.Vector3(-1, 0, 0), new THREE.Vector3(-1,0,0), sizes[0]);
+                    this.addSocket(new THREE.Vector3(1, 0, 0), new THREE.Vector3(1,0,0), sizes[1]);
+                }
+            }
+
+            addSocket(pos, dir, size) {
+                const r = size / 2;
+                const socketLen = 1.5; 
+                
+                // Visual Ridge (The stop)
+                const ridgeGeo = new THREE.TorusGeometry(r * 0.9, 0.05, 8, 32);
+                const ridgeMesh = new THREE.Mesh(ridgeGeo, matRidge);
+                
+                const targetNormal = dir.clone().negate();
+                const qRidge = new THREE.Quaternion().setUnitVectors(new THREE.Vector3(0,0,1), targetNormal);
+                ridgeMesh.setRotationFromQuaternion(qRidge);
+
+                const snapPointLocal = pos.clone().sub(dir.clone().multiplyScalar(CONFIG.socketDepth));
+                ridgeMesh.position.copy(snapPointLocal);
+
+                this.add(ridgeMesh);
+
+                // Inner extension
+                const innerSocketGeo = new THREE.CylinderGeometry(r, r, socketLen, 32);
+                const innerSocketMesh = new THREE.Mesh(innerSocketGeo, matInner);
+                const axis = new THREE.Vector3(0,1,0);
+                const quaternion = new THREE.Quaternion().setUnitVectors(axis, dir);
+                innerSocketMesh.setRotationFromQuaternion(quaternion);
+                const offset = dir.clone().multiplyScalar(socketLen / 2);
+                innerSocketMesh.position.copy(pos).add(offset);
+
+                this.add(innerSocketMesh);
+
+                // Add Port
+                this.addPort(pos.x, pos.y, pos.z, dir, size, true, snapPointLocal);
+            }
+
+            addPort(x, y, z, dir, size, hasRidge, snapPosOverride = null) {
+                const geo = new THREE.SphereGeometry(size * 0.35, 16, 16);
+                const mesh = new THREE.Mesh(geo, matPort.clone());
+                mesh.position.set(x, y, z);
+                mesh.renderOrder = 999; 
+
+                let snapPoint = new THREE.Vector3(x, y, z);
+                if (hasRidge && snapPosOverride) {
+                    snapPoint.copy(snapPosOverride);
+                } else if (hasRidge) {
+                    snapPoint.sub(dir.clone().multiplyScalar(CONFIG.socketDepth));
+                }
+
+                this.userData.ports.push({ 
+                    mesh, 
+                    dir: dir.clone(), 
+                    size, 
+                    snapPoint 
+                });
+            }
+        }
+
+        // --- Logic: Connections ---
+        
+        function addConnection(partA, portIdxA, partB, portIdxB) {
+            if (!connections.has(partA.uuid)) connections.set(partA.uuid, new Set());
+            if (!connections.has(partB.uuid)) connections.set(partB.uuid, new Set());
+            connections.get(partA.uuid).add({ partId: partB.uuid, portIdx: portIdxA });
+            connections.get(partB.uuid).add({ partId: partA.uuid, portIdx: portIdxB });
+        }
+
+        function removeConnection(partId, portIdx) {
+            if (!connections.has(partId)) return;
+            const myLinks = connections.get(partId);
+            
+            let linkToRemove = null;
+            myLinks.forEach(link => {
+                if (link.portIdx === portIdx) linkToRemove = link;
+            });
+
+            if (linkToRemove) {
+                myLinks.delete(linkToRemove);
+                const neighborLinks = connections.get(linkToRemove.partId);
+                if (neighborLinks) {
+                    let reverseToRemove = null;
+                    neighborLinks.forEach(l => {
+                        if (l.partId === partId) reverseToRemove = l;
+                    });
+                    if (reverseToRemove) neighborLinks.delete(reverseToRemove);
+                }
+            }
+        }
+
+        function getConnectedCluster(startPart) {
+            const visited = new Set();
+            const cluster = [];
+            const queue = [startPart];
+
+            while(queue.length > 0) {
+                const current = queue.pop();
+                if (visited.has(current.uuid)) continue;
+                visited.add(current.uuid);
+                cluster.push(current);
+
+                if (connections.has(current.uuid)) {
+                    connections.get(current.uuid).forEach(link => {
+                        const neighbor = parts.find(p => p.uuid === link.partId);
+                        if (neighbor && !visited.has(neighbor.uuid)) {
+                            queue.push(neighbor);
+                        }
+                    });
+                }
+            }
+            return cluster;
+        }
+
+        // --- Interaction State ---
+        let selectedPart = null;
+
+        // --- UI Setup ---
+        const pallet = document.getElementById('pallet');
+        pallet.innerHTML = ''; 
+
+        const catalog = [
+            { type: 'pipe', size: 0.5, name: 'Pipe 1/2"', icon: '│' },
+            { type: 'pipe', size: 0.75, name: 'Pipe 3/4"', icon: '│' },
+            { type: 'pipe', size: 1.0, name: 'Pipe 1"', icon: '│' },
+            { type: 'pipe', size: 1.5, name: 'Pipe 1-1/2"', icon: '│' },
+            { type: 'elbow90', size: 0.5, name: 'Elbow 90° 1/2"', icon: 'L' },
+            { type: 'elbow90', size: 1.0, name: 'Elbow 90° 1"', icon: 'L' },
+            { type: 'elbow45', size: 1.0, name: 'Elbow 45° 1"', icon: 'V' },
+            { type: 'tee', size: 1.0, name: 'Tee 1"', icon: 'T' },
+            { type: 'coupler', size: 1.0, name: 'Coupler 1"', icon: '═' },
+            { type: 'reducer', size: [1.0, 0.5], name: 'Reducer 1->½', icon: '◀' }
+        ];
+
+        catalog.forEach(item => {
+            const div = document.createElement('div');
+            div.className = 'pallet-item';
+            div.innerHTML = `<div class="pallet-icon">${item.icon}</div>${item.name}`;
+            div.draggable = true;
+            div.addEventListener('dragstart', (e) => {
+                e.dataTransfer.setData('type', item.type);
+                e.dataTransfer.setData('config', JSON.stringify(item));
+            });
+            pallet.appendChild(div);
+        });
+
+        // Mode Toggling
+        const btnMove = document.getElementById('btn-move');
+        const btnRotate = document.getElementById('btn-rotate');
+
+        function setMode(mode) {
+            transformControl.setMode(mode);
+            if (mode === 'translate') {
+                btnMove.classList.add('active');
+                btnRotate.classList.remove('active');
+            } else {
+                btnMove.classList.remove('active');
+                btnRotate.classList.add('active');
+            }
+        }
+
+        btnMove.addEventListener('click', () => setMode('translate'));
+        btnRotate.addEventListener('click', () => setMode('rotate'));
+
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Control') {
+                transformControl.setRotationSnap(THREE.MathUtils.degToRad(45));
+            }
+            if (e.key === 'Control' && e.keyUp) {
+                 transformControl.setRotationSnap(null);
+            }
+
+            if (e.key.toLowerCase() === 'r') {
+                setMode('rotate');
+            } else if (e.key.toLowerCase() === 'g') {
+                setMode('translate');
+            }
+
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                deleteSelected();
+            }
+        });
+        
+        window.addEventListener('keyup', (e) => {
+             if (e.key === 'Control') {
+                transformControl.setRotationSnap(null);
+            }
+        });
+
+        window.addEventListener('dragover', (e) => e.preventDefault());
+        window.addEventListener('drop', (e) => {
+            e.preventDefault();
+            
+            // Safety check for data
+            const type = e.dataTransfer.getData('type');
+            const configStr = e.dataTransfer.getData('config');
+            
+            if (!type || !configStr) {
+                console.warn("Drop data missing");
+                return;
+            }
+            
+            let config;
+            try {
+                config = JSON.parse(configStr);
+            } catch(err) {
+                console.error("Failed to parse config", err);
+                return;
+            }
+
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObject(plane);
+
+            if (intersects.length > 0) {
+                createPart(intersects[0].point, config);
+            }
+        });
+
+        function createPart(position, config) {
+            deselect(); 
+            
+            const part = new Part(config.type, Array.isArray(config.size) ? config.size : [config.size], config.type === 'pipe' ? 10 : null);
+            part.position.copy(position);
+            part.position.y = Math.max(1, part.position.y);
+            
+            // Force matrix update before adding to scene to ensure initial render is correct
+            part.updateMatrix(); 
+            part.updateMatrixWorld();
+            
+            scene.add(part);
+            parts.push(part);
+
+            snapPart(part);
+            selectPart(part);
+        }
+
+        window.addEventListener('mousedown', (e) => {
+            if (e.button !== 0 || e.target.closest('#pallet') || e.target.closest('#mode-panel')) return;
+            if (isDragging) return; 
+
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+
+            if (transformControl.dragging) return;
+
+            const intersects = raycaster.intersectObjects(scene.children, true);
+            const valid = intersects.filter(i => 
+                i.object.type !== 'GridHelper' && 
+                i.object.type !== 'Plane' && 
+                !i.object.userData.isPort &&
+                !isGizmoChild(i.object)
+            );
+
+            if (valid.length > 0) {
+                let obj = valid[0].object;
+                while(obj.parent && obj.parent !== scene && !obj.userData.type) {
+                    obj = obj.parent;
+                }
+                
+                if (obj.userData.type) {
+                    selectPart(obj);
+                } else {
+                    deselect();
+                }
+            } else {
+                deselect();
+            }
+        });
+
+        function isGizmoChild(obj) {
+            let p = obj;
+            while(p) {
+                if (p === transformControl) return true;
+                p = p.parent;
+            }
+            return false;
+        }
+
+        window.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+
+            const intersects = raycaster.intersectObjects(scene.children, true);
+            const valid = intersects.filter(i => i.object.userData.isPort);
+
+            if (valid.length > 0) {
+                const portData = valid[0].object.userData;
+                removeConnection(portData.parentPart.uuid, portData.portIndex);
+                showToast("Connection Broken");
+            }
+        });
+
+        // --- Selection & Transform Logic ---
+
+        function selectPart(part) {
+            if (selectedPart === part) return;
+            deselect();
+
+            selectedPart = part;
+            
+            part.traverse(c => { 
+                if (c.isMesh && !c.userData.isPort) {
+                    c.userData.originalMaterial = c.material; 
+                    c.material = matSelected; 
+                }
+            });
+
+            transformControl.attach(part);
+        }
+
+        function deselect() {
+            if (selectedPart) {
+                selectedPart.traverse(c => { 
+                    if (c.isMesh && !c.userData.isPort && c.userData.originalMaterial) {
+                        c.material = c.userData.originalMaterial; 
+                    }
+                });
+            }
+            selectedPart = null;
+            transformControl.detach();
+            if (tempClusterGroup) endTransform(); 
+        }
+
+        function deleteSelected() {
+            if (!selectedPart) return;
+            const uuid = selectedPart.uuid;
+            if (connections.has(uuid)) {
+                const links = connections.get(uuid);
+                links.forEach(link => {
+                    const neighbor = parts.find(p => p.uuid === link.partId);
+                    if (neighbor && connections.has(neighbor.uuid)) {
+                        const nLinks = connections.get(neighbor.uuid);
+                        let toRemove = null;
+                        nLinks.forEach(l => { if (l.partId === uuid) toRemove = l; });
+                        if (toRemove) nLinks.delete(toRemove);
+                    }
+                });
+                connections.delete(uuid);
+            }
+            scene.remove(selectedPart);
+            parts = parts.filter(p => p !== selectedPart);
+            deselect();
+            showToast("Part Deleted");
+        }
+
+        function beginTransform() {
+            isDragging = true;
+            if (!selectedPart) return;
+            const cluster = getConnectedCluster(selectedPart);
+            if (cluster.length > 1) {
+                tempClusterGroup = new THREE.Group();
+                scene.add(tempClusterGroup);
+                cluster.forEach(p => tempClusterGroup.attach(p));
+                transformControl.attach(tempClusterGroup);
+            }
+        }
+
+        function endTransform() {
+            isDragging = false;
+            if (tempClusterGroup) {
+                const children = [...tempClusterGroup.children];
+                children.forEach(c => scene.attach(c));
+                scene.remove(tempClusterGroup);
+                tempClusterGroup = null;
+                if (selectedPart) transformControl.attach(selectedPart);
+            }
+        }
+
+        // --- Snapping Logic ---
+        function snapPart(part) {
+            let bestDist = Infinity;
+            let bestMatch = null;
+            part.userData.ports.forEach(myPort => {
+                const myPortSnapPos = myPort.snapPoint.clone().applyMatrix4(part.matrixWorld);
+                const myPortDir = myPort.dir.clone().transformDirection(part.matrixWorld).normalize();
+                parts.forEach(other => {
+                    if (other === part) return;
+                    other.userData.ports.forEach(otherPort => {
+                        const otherPortSnapPos = otherPort.snapPoint.clone().applyMatrix4(other.matrixWorld);
+                        const otherPortDir = otherPort.dir.clone().transformDirection(other.matrixWorld).normalize();
+                        const dist = myPortSnapPos.distanceTo(otherPortSnapPos);
+                        if (dist < CONFIG.snapDist && dist < bestDist) {
+                            if (Math.abs(myPort.size - otherPort.size) < 0.1) {
+                                const dot = myPortDir.dot(otherPortDir);
+                                if (dot < -0.8) {
+                                    bestDist = dist;
+                                    bestMatch = { 
+                                        myPort, 
+                                        otherPart: other, 
+                                        otherPort, 
+                                        targetPos: otherPortSnapPos, 
+                                        targetDir: otherPortDir 
+                                    };
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+            if (bestMatch) {
+                const myPort = bestMatch.myPort;
+                const currentMySnapPos = myPort.snapPoint.clone().applyMatrix4(part.matrixWorld);
+                const delta = new THREE.Vector3().subVectors(bestMatch.targetPos, currentMySnapPos);
+                part.position.add(delta);
+                const currentDir = myPort.dir.clone().transformDirection(part.matrixWorld).normalize();
+                const desiredDir = bestMatch.targetDir.clone().negate();
+                const quat = new THREE.Quaternion().setUnitVectors(currentDir, desiredDir);
+                part.quaternion.premultiply(quat);
+                const newSnapPos = myPort.snapPoint.clone().applyMatrix4(part.matrixWorld);
+                const refineDelta = new THREE.Vector3().subVectors(bestMatch.targetPos, newSnapPos);
+                part.position.add(refineDelta);
+                addConnection(part, part.userData.ports.indexOf(myPort), bestMatch.otherPart, bestMatch.otherPart.userData.ports.indexOf(bestMatch.otherPort));
+                showToast("Snapped!");
+            }
+        }
+
+        function showToast(msg) {
+            const t = document.getElementById('toast');
+            t.innerText = msg;
+            t.style.opacity = 1;
+            setTimeout(() => t.style.opacity = 0, 2000);
+        }
+
+        // --- Render Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            mouse.x = (event && event.clientX ? (event.clientX / window.innerWidth) * 2 - 1 : 0);
+            mouse.y = (event && event.clientY ? -(event.clientY / window.innerHeight) * 2 + 1 : 0);
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(scene.children, true);
+            const portHits = intersects.filter(i => i.object.userData.isPort);
+            parts.forEach(p => {
+                p.userData.ports.forEach(port => {
+                    port.mesh.material = matPort;
+                    port.mesh.scale.setScalar(1);
+                });
+            });
+            if (portHits.length > 0) {
+                const hit = portHits[0].object;
+                hit.material = matPortHover;
+                hit.scale.setScalar(1.5);
+                document.body.style.cursor = 'pointer';
+            } else {
+                document.body.style.cursor = 'default';
+            }
+            orbit.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
